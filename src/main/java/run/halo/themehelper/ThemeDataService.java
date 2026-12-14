@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
@@ -43,6 +44,7 @@ import run.halo.app.extension.router.selector.FieldSelector;
  * 只返回公开、已审核、未删除的数据，供前台匿名访问。
  */
 @Service
+@Slf4j
 @RequiredArgsConstructor
 public class ThemeDataService {
 
@@ -90,14 +92,20 @@ public class ThemeDataService {
                 .map(name -> name == null ? "" : name)
                 .flatMap(name -> {
                     if (name.isBlank() || "anonymousUser".equals(name)) {
+                        log.info("[theme-helper-diag] viewer=ANONYMOUS");
                         return Mono.just(new ViewerContext(false, false, null, null, null));
                     }
                     String ownIdentity = Comment.CommentOwner.ownerIdentity(User.KIND, name);
                     return userService.hasSufficientRoles(Set.of("role-template-view-comments"))
                         .defaultIfEmpty(false)
-                        .map(privileged -> new ViewerContext(true, privileged, ownIdentity,
-                            authHeader == null || authHeader.isBlank() ? null : authHeader,
-                            cookieHeader == null || cookieHeader.isBlank() ? null : cookieHeader));
+                        .map(privileged -> {
+                            ViewerContext vc = new ViewerContext(true, privileged, ownIdentity,
+                                authHeader == null || authHeader.isBlank() ? null : authHeader,
+                                cookieHeader == null || cookieHeader.isBlank() ? null : cookieHeader);
+                            log.info("[theme-helper-diag] viewer=LOGIN name={} privileged={} hasAuth={} hasCookie={}",
+                                name, privileged, vc.authHeader() != null, vc.cookieHeader() != null);
+                            return vc;
+                        });
                 });
         });
     }
@@ -389,6 +397,10 @@ public class ThemeDataService {
         if (loggedIn && viewer.cookieHeader() != null && !viewer.cookieHeader().isBlank()) {
             request = request.header(HttpHeaders.COOKIE, viewer.cookieHeader());
         }
+        log.info("[theme-helper-diag] nextAvatars post={} publicOnly={} hasAuth={} hasCookie={}",
+            postName, loggedIn ? "false" : "true",
+            viewer != null && viewer.authHeader() != null,
+            viewer != null && viewer.cookieHeader() != null);
         return request.retrieve().bodyToMono(String.class)
             .map(body -> {
                 java.util.Map<String, String> result = new java.util.HashMap<>();
@@ -402,6 +414,7 @@ public class ThemeDataService {
                             if (!name.isBlank() && !avatar.isBlank()) result.put(name, avatar);
                         }
                     }
+                    log.info("[theme-helper-diag] nextAvatars result post={} avatars={}", postName, result.size());
                 } catch (Exception ignored) {
                     // 解析失败时保持空映射，头像退回主题侧已有值
                 }

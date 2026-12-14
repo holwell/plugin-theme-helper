@@ -73,3 +73,7 @@ Halo 主题模板自带的 finder（`categoryFinder`、`postFinder`、`commentFi
 ## 许可
 
 MIT
+
+## 排障
+
+若管理员浏览器登录态下右栏隐藏评论仍显示昵称首字（而非 next 插件头像），可在日志中搜索 `[theme-helper-diag]`：它会打印每次渲染的 viewer 登录态、是否携带 `Authorization`/`Cookie`、以及调用 next 插件时用的 `publicOnly` 与取回的头像数量，用于判断认证头是否正确透传。
