@@ -2,6 +2,7 @@ package run.halo.themehelper;
 
 import java.util.List;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -28,8 +29,9 @@ public class ThemeDataController {
         @RequestParam(value = "size", required = false, defaultValue = "5") int size
     ) {
         int safeSize = Math.max(1, Math.min(size, 50));
-        return dataService.listComments(category, tag, safeSize)
-            .map(ResponseEntity::ok);
+        return isLoggedIn().flatMap(loggedIn ->
+            dataService.listComments(category, tag, safeSize, loggedIn)
+                .map(ResponseEntity::ok));
     }
 
     /** 某分类下文章的标签聚合（去重 + 引用计数，按次数降序）。 */
@@ -38,11 +40,24 @@ public class ThemeDataController {
         @RequestParam("category") String category,
         @RequestParam(value = "size", required = false, defaultValue = "0") int size
     ) {
-        return dataService.listTags(category)
-            .map(items -> {
-                if (size > 0 && items.size() > size) return items.subList(0, size);
-                return items;
-            })
-            .map(ResponseEntity::ok);
+        return isLoggedIn().flatMap(loggedIn ->
+            dataService.listTags(category, loggedIn)
+                .map(items -> {
+                    if (size > 0 && items.size() > size) return items.subList(0, size);
+                    return items;
+                })
+                .map(ResponseEntity::ok));
+    }
+
+    /**
+     * 当前请求是否登录；匿名返回 false。与评论插件行为一致：登录可见私有，匿名仅公开。
+     */
+    private Mono<Boolean> isLoggedIn() {
+        return ReactiveSecurityContextHolder.getContext()
+            .map(ctx -> ctx.getAuthentication() != null
+                && ctx.getAuthentication().getName() != null
+                && !ctx.getAuthentication().getName().isBlank()
+                && !"anonymousUser".equals(ctx.getAuthentication().getName()))
+            .defaultIfEmpty(false);
     }
 }

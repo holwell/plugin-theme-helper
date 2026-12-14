@@ -24,6 +24,7 @@ Halo 主题模板自带的 finder（`categoryFinder`、`postFinder`、`commentFi
 
 - `size` 会被约束在 1–50 之间。
 - 匿名访客可访问：插件附带 `template-theme-helper-anonymous` 角色模板，把 `comments` / `tags` 两个资源以 `get`、`list` 权限聚合到匿名角色。
+- **按登录态决定可见范围**（与评论插件默认行为一致）：匿名请求只统计公开文章（`visible=PUBLIC`）下的评论/标签；已登录请求则统计其可见的全部文章（含 `PRIVATE`）。这样私有文章下的评论对登录用户可见、对游客隐藏。前端用普通同源 `fetch` 即可自动携带登录态。
 - 评论头像直接取 [plugin-comment-next](https://github.com/acanyo/plugin-comment-next) 按当前配置算好的 `owner.avatar`，主题侧不需要自己解析邮箱哈希或拼第三方头像地址。
 
 ### 2. 模板 finder：`themeDataFinder`

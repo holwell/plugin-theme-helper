@@ -110,7 +110,7 @@ public class ThemeDataService {
      * 取某分类（含其所有子分类）下的公开文章 metadata.name。
      * category 参数允许传 metadata.name、slug 或 displayName。
      */
-    private Mono<List<String>> postNamesOfCategory(String categoryRef) {
+    private Mono<List<String>> postNamesOfCategory(String categoryRef, boolean includePrivate) {
         return loadCategories().flatMap(all -> {
             String resolved = resolveCategoryName(categoryRef, all);
             if (resolved == null || resolved.isBlank()) return Mono.just(List.of());
@@ -121,7 +121,7 @@ public class ThemeDataService {
             var options = new ListOptions();
             options.setFieldSelector(FieldSelector.of(in("spec.categories", asObjects(categoryNames))));
             return client.listAll(Post.class, options, Sort.unsorted())
-                .filter(this::isPublicPost)
+                .filter(post -> isVisiblePost(post, includePrivate))
                 .map(post -> post.getMetadata().getName())
                 .distinct()
                 .collectList();
@@ -173,12 +173,14 @@ public class ThemeDataService {
         return new ArrayList<>(result);
     }
 
-    private boolean isPublicPost(Post post) {
+    private boolean isVisiblePost(Post post, boolean includePrivate) {
         if (post.getMetadata() != null && post.getMetadata().getDeletionTimestamp() != null) return false;
         var spec = post.getSpec();
         if (spec == null || Boolean.TRUE.equals(spec.getDeleted())) return false;
         if (Boolean.FALSE.equals(spec.getPublish())) return false;
-        return spec.getVisible() == null || spec.getVisible() == Post.VisibleEnum.PUBLIC;
+        if (spec.getVisible() == null || spec.getVisible() == Post.VisibleEnum.PUBLIC) return true;
+        // 登录请求可见私有文章（含 PRIVATE），与评论插件默认行为一致；匿名仅公开。
+        return includePrivate;
     }
 
     /** 文章名 -> Post 映射（用于取标题/链接/标签）。 */
@@ -193,8 +195,8 @@ public class ThemeDataService {
     /**
      * 按分类查最新评论，可选叠加标签交叉筛选（文章需含该标签）。
      */
-    public Mono<List<CommentItem>> listComments(String categoryName, String tagName, int size) {
-        return postNamesOfCategory(categoryName)
+    public Mono<List<CommentItem>> listComments(String categoryName, String tagName, int size, boolean includePrivate) {
+        return postNamesOfCategory(categoryName, includePrivate)
             .flatMap(postNames -> postsByNames(postNames)
                 .flatMap(postMap -> {
                     Mono<List<String>> effectiveMono = Mono.just(new ArrayList<>(postNames));
@@ -369,14 +371,14 @@ public class ThemeDataService {
     }
 
     /** 按分类聚合标签：统计该分类公开文章上每个标签的引用次数。 */
-    public Mono<List<TagItem>> listTags(String categoryName) {
-        return postNamesOfCategory(categoryName)
+    public Mono<List<TagItem>> listTags(String categoryName, boolean includePrivate) {
+        return postNamesOfCategory(categoryName, includePrivate)
             .flatMap(postNames -> {
                 if (postNames.isEmpty()) return Mono.just(List.<TagItem>of());
                 var options = new ListOptions();
                 options.setFieldSelector(FieldSelector.of(in("metadata.name", asObjects(postNames))));
                 return client.listAll(Post.class, options, Sort.unsorted())
-                    .filter(this::isPublicPost)
+                    .filter(post -> isVisiblePost(post, includePrivate))
                     .flatMapIterable(post -> post.getSpec() == null || post.getSpec().getTags() == null
                         ? List.<String>of() : post.getSpec().getTags())
                     .collect(HashMap<String, Integer>::new, (m, t) -> m.merge(t, 1, Integer::sum))
