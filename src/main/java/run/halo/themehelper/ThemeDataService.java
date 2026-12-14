@@ -5,6 +5,8 @@ import static run.halo.app.extension.index.query.Queries.equal;
 import static run.halo.app.extension.index.query.Queries.in;
 import static run.halo.app.extension.index.query.Queries.isNull;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -16,8 +18,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.content.Category;
 import run.halo.app.core.extension.content.Comment;
@@ -37,6 +41,9 @@ import run.halo.app.extension.router.selector.FieldSelector;
 public class ThemeDataService {
 
     private final ReactiveExtensionClient client;
+
+    @Value("${server.port:8090}")
+    private int serverPort;
 
     /** 结果：一条评论 + 其所属文章信息。 */
     public record CommentItem(
@@ -241,7 +248,68 @@ public class ThemeDataService {
             .map(items -> items.stream()
                 .sorted(commentTimeDesc())
                 .limit(size)
-                .toList());
+                .toList())
+            .flatMap(this::fillAvatarsFromNextPlugin);
+    }
+
+    /**
+     * 头像策略由评论插件后端负责：直接调用 plugin-comment-next 的公开评论接口，
+     * 取它按当前配置（service/audience/urlTemplate）算好的 owner.avatar。
+     * 主题侧不解析邮箱哈希、不拼第三方头像地址。
+     */
+    private Mono<List<CommentItem>> fillAvatarsFromNextPlugin(List<CommentItem> items) {
+        if (items.isEmpty()) return Mono.just(items);
+        var byPost = new java.util.LinkedHashMap<String, java.util.List<CommentItem>>();
+        for (CommentItem item : items) {
+            byPost.computeIfAbsent(item.postName(), k -> new java.util.ArrayList<>()).add(item);
+        }
+        return reactor.core.publisher.Flux.fromIterable(byPost.keySet())
+            .flatMap(postName -> nextAvatars(postName)
+                .map(avatars -> java.util.Map.entry(postName, avatars)))
+            .collectMap(java.util.Map.Entry::getKey, java.util.Map.Entry::getValue)
+            .map(all -> {
+                java.util.List<CommentItem> result = new java.util.ArrayList<>();
+                for (CommentItem item : items) {
+                    java.util.Map<String, String> avatars = all.get(item.postName());
+                    String resolved = avatars == null ? null : avatars.get(item.name());
+                    if (resolved == null || resolved.isBlank()) {
+                        result.add(item);
+                    } else {
+                        result.add(new CommentItem(
+                            item.name(), item.author(), item.authorKind(), resolved,
+                            item.emailHash(), item.content(), item.time(),
+                            item.postName(), item.postTitle(), item.postPermalink()));
+                    }
+                }
+                return result;
+            });
+    }
+
+    /** 调 next 插件公开评论接口，返回 commentName -> owner.avatar。 */
+    private Mono<java.util.Map<String, String>> nextAvatars(String postName) {
+        String url = "http://127.0.0.1:" + serverPort
+            + "/apis/api.commentnext.xhhao.com/v1alpha1/comments"
+            + "?group=content.halo.run&kind=Post&version=v1alpha1"
+            + "&name=" + postName + "&size=1000&publicOnly=true";
+        return WebClient.create().get().uri(url).retrieve().bodyToMono(String.class)
+            .map(body -> {
+                java.util.Map<String, String> result = new java.util.HashMap<>();
+                try {
+                    JsonNode root = new ObjectMapper().readTree(body);
+                    JsonNode list = root.path("items");
+                    if (list.isArray()) {
+                        for (JsonNode node : list) {
+                            String name = node.path("metadata").path("name").asText("");
+                            String avatar = node.path("owner").path("avatar").asText("");
+                            if (!name.isBlank() && !avatar.isBlank()) result.put(name, avatar);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // 解析失败时保持空映射，头像退回主题侧已有值
+                }
+                return result;
+            })
+            .onErrorReturn(new java.util.HashMap<String, String>());
     }
 
     private Comparator<CommentItem> commentTimeDesc() {
