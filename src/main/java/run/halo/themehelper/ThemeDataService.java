@@ -3,6 +3,7 @@ package run.halo.themehelper;
 import static run.halo.app.extension.index.query.Queries.and;
 import static run.halo.app.extension.index.query.Queries.equal;
 import static run.halo.app.extension.index.query.Queries.in;
+import static run.halo.app.extension.index.query.Queries.or;
 import static run.halo.app.extension.index.query.Queries.isNull;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -26,6 +27,8 @@ import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
 import run.halo.app.core.extension.content.Category;
 import run.halo.app.core.extension.content.Comment;
+import run.halo.app.core.extension.User;
+import run.halo.app.core.user.service.UserService;
 import run.halo.app.core.extension.content.Post;
 import run.halo.app.core.extension.content.Tag;
 import run.halo.app.extension.ListOptions;
@@ -42,6 +45,7 @@ import run.halo.app.extension.router.selector.FieldSelector;
 public class ThemeDataService {
 
     private final ReactiveExtensionClient client;
+    private final UserService userService;
 
     @Value("${server.port:8090}")
     private int serverPort;
@@ -57,6 +61,29 @@ public class ThemeDataService {
                 && !ctx.getAuthentication().getName().isBlank()
                 && !"anonymousUser".equals(ctx.getAuthentication().getName()))
             .defaultIfEmpty(false);
+    }
+
+    /** 请求者可见性上下文：匿名 / 普通登录 / 有查看评论权限的管理员。 */
+    public record ViewerContext(boolean loggedIn, boolean privileged, String ownIdentity) {}
+
+    /**
+     * 解析请求者上下文，评论可见性规则与 Halo 原生 CommentPublicQueryServiceImpl 对齐：
+     * 匿名仅公开、普通登录额外可见自己的评论、有 role-template-view-comments 权限者可见全部。
+     */
+    public Mono<ViewerContext> viewerContext() {
+        return ReactiveSecurityContextHolder.getContext()
+            .map(ctx -> ctx.getAuthentication() == null ? "" : ctx.getAuthentication().getName())
+            .defaultIfEmpty("")
+            .map(name -> name == null ? "" : name)
+            .flatMap(name -> {
+                if (name.isBlank() || "anonymousUser".equals(name)) {
+                    return Mono.just(new ViewerContext(false, false, null));
+                }
+                String ownIdentity = Comment.CommentOwner.ownerIdentity(User.KIND, name);
+                return userService.hasSufficientRoles(Set.of("role-template-view-comments"))
+                    .defaultIfEmpty(false)
+                    .map(privileged -> new ViewerContext(true, privileged, ownIdentity));
+            });
     }
 
     /** 结果：一条评论 + 其所属文章信息。 */
@@ -209,8 +236,8 @@ public class ThemeDataService {
     /**
      * 按分类查最新评论，可选叠加标签交叉筛选（文章需含该标签）。
      */
-    public Mono<List<CommentItem>> listComments(String categoryName, String tagName, int size, boolean includePrivate) {
-        return postNamesOfCategory(categoryName, includePrivate)
+    public Mono<List<CommentItem>> listComments(String categoryName, String tagName, int size, ViewerContext viewer) {
+        return postNamesOfCategory(categoryName, viewer.loggedIn())
             .flatMap(postNames -> postsByNames(postNames)
                 .flatMap(postMap -> {
                     Mono<List<String>> effectiveMono = Mono.just(new ArrayList<>(postNames));
@@ -223,24 +250,24 @@ public class ThemeDataService {
                     }
                     return effectiveMono.flatMap(effective -> {
                         if (effective.isEmpty()) return Mono.just(List.<CommentItem>of());
-                        return queryComments(effective, postMap, size);
+                        return queryComments(effective, postMap, size, viewer);
                     });
                 }));
     }
 
     /**
      * 全站最新评论（首页右栏）：不限制分类，按登录态决定可见文章范围。
-     * 复用 queryComments 的 approved/hidden/未删除过滤、按时间倒序与头像补全。
+     * 复用 queryComments 的按请求者权限过滤、按时间倒序与头像补全。
      */
-    public Mono<List<CommentItem>> listGlobalComments(int size, boolean includePrivate) {
+    public Mono<List<CommentItem>> listGlobalComments(int size, ViewerContext viewer) {
         var options = new ListOptions();
         return client.listAll(Post.class, options, Sort.unsorted())
-            .filter(post -> isVisiblePost(post, includePrivate))
+            .filter(post -> isVisiblePost(post, viewer.loggedIn()))
             .map(post -> post.getMetadata().getName())
             .distinct()
             .collectList()
             .flatMap(postNames -> postsByNames(postNames)
-                .flatMap(postMap -> queryComments(postNames, postMap, size)));
+                .flatMap(postMap -> queryComments(postNames, postMap, size, viewer)));
     }
 
     private Mono<String> resolveTagName(String tagRef) {
@@ -261,7 +288,7 @@ public class ThemeDataService {
         return post.getSpec().getTags().contains(tagName);
     }
 
-    private Mono<List<CommentItem>> queryComments(List<String> postNames, Map<String, Post> postMap, int size) {
+    private Mono<List<CommentItem>> queryComments(List<String> postNames, Map<String, Post> postMap, int size, ViewerContext viewer) {
         var subjectKeys = new ArrayList<String>();
         for (String name : postNames) {
             Ref ref = new Ref();
@@ -272,14 +299,21 @@ public class ThemeDataService {
             subjectKeys.add(Comment.toSubjectRefKey(ref));
         }
 
-        var options = new ListOptions();
-        options.setFieldSelector(FieldSelector.of(and(
+        // 评论自身可见性：与 Halo 原生规则一致
+        // 匿名：approved=true AND hidden=false
+        // 管理员：不加 hidden/approved 限制（含隐藏评论）
+        // 普通登录：公开的 OR 自己发的（含隐藏评论）
+        var publicQuery = and(equal("spec.approved", true), equal("spec.hidden", false));
+        var baseQuery = and(
             isNull("metadata.deletionTimestamp"),
-            equal("spec.approved", true),
-            // Halo 的评论索引里 spec.hidden 非空，不能用 isNull 兜底
-            equal("spec.hidden", false),
             in("spec.subjectRef", asObjects(subjectKeys))
-        )));
+        );
+        var query = viewer == null ? baseQuery
+            : !viewer.loggedIn() ? and(baseQuery, publicQuery)
+            : viewer.privileged() ? baseQuery
+            : and(baseQuery, or(publicQuery, equal("spec.owner", viewer.ownIdentity())));
+        var options = new ListOptions();
+        options.setFieldSelector(FieldSelector.of(query));
 
         return client.listAll(Comment.class, options, Sort.unsorted())
             .map(comment -> toCommentItem(comment, postMap))

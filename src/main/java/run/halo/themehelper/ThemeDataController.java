@@ -28,8 +28,8 @@ public class ThemeDataController {
         @RequestParam(value = "size", required = false, defaultValue = "5") int size
     ) {
         int safeSize = Math.max(1, Math.min(size, 50));
-        return isLoggedIn().flatMap(loggedIn ->
-            dataService.listComments(category, tag, safeSize, loggedIn)
+        return dataService.viewerContext().flatMap(viewer ->
+            dataService.listComments(category, tag, safeSize, viewer)
                 .map(ResponseEntity::ok));
     }
 
@@ -39,8 +39,8 @@ public class ThemeDataController {
         @RequestParam("category") String category,
         @RequestParam(value = "size", required = false, defaultValue = "0") int size
     ) {
-        return isLoggedIn().flatMap(loggedIn ->
-            dataService.listTags(category, loggedIn)
+        return dataService.viewerContext().flatMap(viewer ->
+            dataService.listTags(category, viewer.loggedIn())
                 .map(items -> {
                     if (size > 0 && items.size() > size) return items.subList(0, size);
                     return items;
@@ -48,7 +48,4 @@ public class ThemeDataController {
                 .map(ResponseEntity::ok));
     }
 
-    private Mono<Boolean> isLoggedIn() {
-        return ThemeDataService.isLoggedIn();
-    }
 }

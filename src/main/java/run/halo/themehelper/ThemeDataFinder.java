@@ -31,7 +31,7 @@ public class ThemeDataFinder {
      */
     public Mono<List<ThemeDataService.CommentItem>> latestComments(int size) {
         int safeSize = Math.max(1, Math.min(size, 50));
-        return ThemeDataService.isLoggedIn()
-            .flatMap(loggedIn -> themeDataService.listGlobalComments(safeSize, loggedIn));
+        return themeDataService.viewerContext()
+            .flatMap(viewer -> themeDataService.listGlobalComments(safeSize, viewer));
     }
 }

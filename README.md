@@ -43,6 +43,14 @@ Halo 主题模板自带的 finder（`categoryFinder`、`postFinder`、`commentFi
 
 它用于替代 Halo 原生 `commentFinder.list(null, 1, n)`：原生 finder 只检查评论自身的 approved/hidden，**不检查评论所属文章是否私有**，会把私有文章下已通过的评论泄露给匿名访客。handsome 主题首页右栏已切换到该 finder。
 
+
+**评论自身的可见性也随登录态变化**（与 Halo 原生 `CommentPublicQueryServiceImpl` 一致）：
+- 匿名：`approved=true AND hidden=false`
+- 普通登录：上述 + 自己发的评论（含被隐藏的）
+- 有 `role-template-view-comments` 权限的管理员：不加 hidden/approved 限制，可见全部未删除评论
+
+即「文章是否私有」和「评论是否被隐藏/待审」两个维度都按权限判断。
+
 ## 兼容性
 
 - Halo `>= 2.23.0`
