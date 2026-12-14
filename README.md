@@ -1,0 +1,57 @@
+# theme-helper
+
+一个为 [Halo](https://www.halo.run/) 主题提供辅助数据的 Halo 插件，最初是为 [theme-handsome](https://github.com/lhw/theme-handsome) 主题编写，用于解决主题模板直接做不到、或做得不够高效的几类数据查询。
+
+## 这个插件解决什么问题
+
+Halo 主题模板自带的 finder（`categoryFinder`、`postFinder`、`commentFinder` 等）有两个限制：
+
+1. **`categoryFinder.listAll()` 会跳过隐藏分类**（`hideFromList=true`）。像「瞬间」这类隐藏分类，模板里根本拿不到它的 `metadata.name` 和 permalink。
+2. **评论和标签没有「按分类」筛选的能力**。主题想做「某个分类下的最新评论」「某个分类下的标签合集」时，模板只能先列出全站所有分类/评论再手动聚合，既笨重又不精准。
+
+这个插件用 Java 后端直接读 Halo 扩展仓库，绕开上述限制，把聚合好的结果通过公开只读 API 和模板 finder 提供给主题。
+
+## 提供什么能力
+
+### 1. 公开只读 API
+
+基础路径：`/apis/api.theme-helper.halo.run/v1alpha1`
+
+| 端点 | 说明 |
+| --- | --- |
+| `GET /comments?category=<标识>&tag=<可选>&size=N` | 某分类下文章的最新评论，按时间倒序。`category` 可传 `metadata.name` / `slug` / `displayName`；传 `tag` 时只看「该分类下带此标签的文章」的评论（分类 × 标签交叉筛选）。只返回公开、已审核、未删除、未隐藏的评论。 |
+| `GET /tags?category=<标识>&size=N` | 某分类下文章的标签聚合，去重并按引用次数降序。`category` 参数同上。 |
+
+- `size` 会被约束在 1–50 之间。
+- 匿名访客可访问：插件附带 `template-theme-helper-anonymous` 角色模板，把 `comments` / `tags` 两个资源以 `get`、`list` 权限聚合到匿名角色。
+- 评论头像直接取 [plugin-comment-next](https://github.com/acanyo/plugin-comment-next) 按当前配置算好的 `owner.avatar`，主题侧不需要自己解析邮箱哈希或拼第三方头像地址。
+
+### 2. 模板 finder：`themeDataFinder`
+
+`themeDataFinder.getCategory(标识)` 可在 Thymeleaf 模板里调用，按 `metadata.name` / `slug` / `displayName` 任意一种定位分类，返回 `name` / `displayName` / `slug` / `permalink`。关键是它**包含隐藏分类**，所以主题能定位到「瞬间」这类 `hideFromList=true` 的分类。
+
+典型用法（在主题模板里）：
+
+```html
+<th:block th:with="momCatInfo=${themeDataFinder.getCategory('moments')}, momCat=${momCatInfo.name}">
+```
+
+## 兼容性
+
+- Halo `>= 2.23.0`
+- Java 21
+- 构建平台：`run.halo.tools.platform:plugin:2.24.0`
+
+## 构建
+
+使用 Halo 主项目的 Gradle Wrapper，或任意 Gradle 9.x：
+
+```bash
+./gradlew clean jar
+```
+
+产物在 `build/libs/plugin-theme-helper-<version>.jar`，安装到 Halo 控制台的「插件」页即可。
+
+## 许可
+
+MIT
