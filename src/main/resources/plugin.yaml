@@ -9,7 +9,8 @@ spec:
     name: holwell
     website: https://github.com/holwell
   displayName: "主题辅助 API"
-  description: "为 handsome 主题提供按分类/标签聚合的评论与标签公开 API。"
+  logo: logo.png
+  description: "为 handsome 主题提供按分类/标签聚合的评论、标签与分类公开 API。"
   license:
     - name: "MIT"
       url: "https://opensource.org/licenses/MIT"

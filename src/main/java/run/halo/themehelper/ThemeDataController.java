@@ -18,12 +18,12 @@ public class ThemeDataController {
     private final ThemeDataService dataService;
 
     /**
-     * 某分类的最新评论。category 传分类的 metadata.name；tag 可选，传标签的 metadata.name
-     * 表示只要"该分类下带此标签的文章"的评论（分类×标签交叉）。
+     * 最新评论。category 可选（分类 slug）；tag 可选（标签 slug）。
+     * 两者都传表示分类×标签交叉筛选；只传 tag 表示全站该标签下文章的评论；都不传为全站最新评论。
      */
     @GetMapping("/comments")
     public Mono<ResponseEntity<List<ThemeDataService.CommentItem>>> comments(
-        @RequestParam("category") String category,
+        @RequestParam(value = "category", required = false) String category,
         @RequestParam(value = "tag", required = false) String tag,
         @RequestParam(value = "size", required = false, defaultValue = "5") int size
     ) {
@@ -41,6 +41,24 @@ public class ThemeDataController {
     ) {
         return dataService.viewerContext().flatMap(viewer ->
             dataService.listTags(category, viewer.loggedIn())
+                .map(items -> {
+                    if (size > 0 && items.size() > size) return items.subList(0, size);
+                    return items;
+                })
+                .map(ResponseEntity::ok));
+    }
+
+    /**
+     * 标签页右栏：该标签下文章所归属的直接父分类聚合（含隐藏分类），按引用次数降序。
+     * tag 传标签的 slug；size>0 时截断。
+     */
+    @GetMapping("/categories")
+    public Mono<ResponseEntity<List<ThemeDataService.CategoryTagItem>>> categories(
+        @RequestParam("tag") String tag,
+        @RequestParam(value = "size", required = false, defaultValue = "0") int size
+    ) {
+        return dataService.viewerContext().flatMap(viewer ->
+            dataService.listCategoriesByTag(tag, viewer.loggedIn())
                 .map(items -> {
                     if (size > 0 && items.size() > size) return items.subList(0, size);
                     return items;

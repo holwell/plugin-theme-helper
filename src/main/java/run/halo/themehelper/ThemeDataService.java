@@ -126,28 +126,33 @@ public class ThemeDataService {
     /** 分类定位结果，供主题模板解析隐藏分类（如瞬间分类）。 */
     public record CategoryInfo(String name, String displayName, String slug, String permalink) {}
 
+    /** 标签页右栏的分类聚合结果：标签下文章所属的直接父分类及引用次数。 */
+    public record CategoryTagItem(
+        String name,
+        String displayName,
+        String slug,
+        String permalink,
+        int count
+    ) {}
+
     /**
-     * 按分类标识定位分类（含 hideFromList=true 的隐藏分类，如瞬间分类）。
+     * 按 slug 精确定位分类（含 hideFromList=true 的隐藏分类，如瞬间分类）。
      * categoryFinder.listAll() 会过滤隐藏分类，因此这里直接读扩展仓库，
      * 主题模板可借此拿到 metadata.name 与 permalink。
      *
-     * <p>标识兼容 metadata.name / slug / displayName 三种写法：主题配置项默认填的
-     * "moments" 是瞬间分类的 slug，而过去这里只按 displayName 精确匹配，导致
-     * finder 定位失败、瞬间分类页退回普通分类样式。现统一走 resolveCategoryName。
+     * <p>只认 spec.slug 一种写法（主题配置项 moments_category / custom_category_slug
+     * 以及 URL 的 ?category= 参数填的都是 slug）。不再兼容 metadata.name / displayName：
+     * 多写法兜底既不严谨（同名/中文歧义），又需要额外遍历匹配，收严为 slug 精确匹配。
      */
     public Mono<CategoryInfo> findCategoryByDisplayName(String categoryRef) {
         if (categoryRef == null || categoryRef.isBlank()) {
             return Mono.empty();
         }
         return loadCategories().flatMap(all -> {
-            String resolved = resolveCategoryName(categoryRef, all);
-            if (resolved == null || resolved.isBlank()) {
-                return Mono.empty();
-            }
             Category found = null;
             for (Category c : all) {
-                var meta = c.getMetadata();
-                if (meta != null && resolved.equals(meta.getName())) {
+                var spec = c.getSpec();
+                if (spec != null && categoryRef.equals(spec.getSlug())) {
                     found = c;
                     break;
                 }
@@ -192,6 +197,15 @@ public class ThemeDataService {
     /** 一次性加载所有分类，避免重复查询。 */
     private Mono<List<Category>> loadCategories() {
         return client.listAll(Category.class, new ListOptions(), Sort.unsorted()).collectList();
+    }
+
+    /** 全站可见文章名（按登录态），用于只按标签筛选、不限分类的场景。 */
+    private Mono<List<String>> allVisiblePostNames(boolean includePrivate) {
+        return client.listAll(Post.class, new ListOptions(), Sort.unsorted())
+            .filter(post -> isVisiblePost(post, includePrivate))
+            .map(post -> post.getMetadata().getName())
+            .distinct()
+            .collectList();
     }
 
     /** 兼容 metadata.name / slug / displayName 三种写法。 */
@@ -257,7 +271,10 @@ public class ThemeDataService {
      * 按分类查最新评论，可选叠加标签交叉筛选（文章需含该标签）。
      */
     public Mono<List<CommentItem>> listComments(String categoryName, String tagName, int size, ViewerContext viewer) {
-        return postNamesOfCategory(categoryName, viewer.loggedIn())
+        Mono<List<String>> baseMono = (categoryName == null || categoryName.isBlank())
+            ? allVisiblePostNames(viewer.loggedIn())
+            : postNamesOfCategory(categoryName, viewer.loggedIn());
+        return baseMono
             .flatMap(postNames -> postsByNames(postNames)
                 .flatMap(postMap -> {
                     Mono<List<String>> effectiveMono = Mono.just(new ArrayList<>(postNames));
@@ -280,12 +297,7 @@ public class ThemeDataService {
      * 复用 queryComments 的按请求者权限过滤、按时间倒序与头像补全。
      */
     public Mono<List<CommentItem>> listGlobalComments(int size, ViewerContext viewer) {
-        var options = new ListOptions();
-        return client.listAll(Post.class, options, Sort.unsorted())
-            .filter(post -> isVisiblePost(post, viewer.loggedIn()))
-            .map(post -> post.getMetadata().getName())
-            .distinct()
-            .collectList()
+        return allVisiblePostNames(viewer.loggedIn())
             .flatMap(postNames -> postsByNames(postNames)
                 .flatMap(postMap -> queryComments(postNames, postMap, size, viewer)));
     }
@@ -499,6 +511,54 @@ public class ThemeDataService {
                     ? spec.getSlug() : tag.getMetadata().getName();
                 return new String[]{display, slug, ""};
             });
+    }
+
+    /**
+     * 标签页右栏：聚合该标签下文章所归属的「直接父分类」，不递归祖先；
+     * 隐藏分类（如瞬间）同样返回，点击后带 category=<slug> 走对应分类视图。
+     */
+    public Mono<List<CategoryTagItem>> listCategoriesByTag(String tagSlug, boolean includePrivate) {
+        if (tagSlug == null || tagSlug.isBlank()) return Mono.just(List.of());
+        return resolveTagName(tagSlug).flatMap(tagName -> {
+            var options = new ListOptions();
+            options.setFieldSelector(FieldSelector.of(in("spec.tags", asObjects(List.of(tagName)))));
+            return client.listAll(Post.class, options, Sort.unsorted())
+                .filter(post -> isVisiblePost(post, includePrivate))
+                .flatMapIterable(post -> {
+                    var spec = post.getSpec();
+                    return spec == null || spec.getCategories() == null
+                        ? List.<String>of() : spec.getCategories();
+                })
+                .collect(HashMap<String, Integer>::new, (m, name) -> {
+                    if (name != null && !name.isBlank()) m.merge(name, 1, Integer::sum);
+                })
+                .flatMap(counts -> {
+                    if (counts.isEmpty()) return Mono.just(List.<CategoryTagItem>of());
+                    return loadCategories().map(all -> {
+                        Map<String, Category> byName = new HashMap<>();
+                        for (Category c : all) {
+                            var meta = c.getMetadata();
+                            if (meta != null && meta.getName() != null) byName.put(meta.getName(), c);
+                        }
+                        List<CategoryTagItem> items = new ArrayList<>();
+                        counts.forEach((name, count) -> {
+                            Category c = byName.get(name);
+                            if (c == null) return;
+                            var spec = c.getSpec();
+                            var status = c.getStatus();
+                            String slug = spec != null && spec.getSlug() != null ? spec.getSlug() : name;
+                            String display = spec != null && spec.getDisplayName() != null
+                                ? spec.getDisplayName() : slug;
+                            String permalink = status != null && status.getPermalink() != null
+                                ? status.getPermalink() : "/categories/" + slug;
+                            items.add(new CategoryTagItem(name, display, slug, permalink, count));
+                        });
+                        items.sort(Comparator.comparingInt(CategoryTagItem::count).reversed()
+                            .thenComparing(CategoryTagItem::displayName));
+                        return items;
+                    });
+                });
+        });
     }
 
     /** in() 的重载要求 Collection<Object>，这里统一转换一次。 */
