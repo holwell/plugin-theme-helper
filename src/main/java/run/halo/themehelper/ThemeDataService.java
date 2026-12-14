@@ -22,6 +22,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
 import org.springframework.security.core.context.ReactiveSecurityContextHolder;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.filter.reactive.ServerWebExchangeContextFilter;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
@@ -64,26 +66,32 @@ public class ThemeDataService {
     }
 
     /** 请求者可见性上下文：匿名 / 普通登录 / 有查看评论权限的管理员。 */
-    public record ViewerContext(boolean loggedIn, boolean privileged, String ownIdentity) {}
+    public record ViewerContext(boolean loggedIn, boolean privileged, String ownIdentity, String authHeader) {}
 
     /**
      * 解析请求者上下文，评论可见性规则与 Halo 原生 CommentPublicQueryServiceImpl 对齐：
      * 匿名仅公开、普通登录额外可见自己的评论、有 role-template-view-comments 权限者可见全部。
      */
     public Mono<ViewerContext> viewerContext() {
-        return ReactiveSecurityContextHolder.getContext()
+        Mono<String> authMono = Mono.deferContextual(ctx -> {
+            var exchange = ServerWebExchangeContextFilter.getExchange(ctx).orElse(null);
+            String header = exchange == null ? null : exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
+            return Mono.justOrEmpty(header);
+        }).defaultIfEmpty("");
+        return authMono.flatMap(authHeader -> ReactiveSecurityContextHolder.getContext()
             .map(ctx -> ctx.getAuthentication() == null ? "" : ctx.getAuthentication().getName())
             .defaultIfEmpty("")
             .map(name -> name == null ? "" : name)
             .flatMap(name -> {
                 if (name.isBlank() || "anonymousUser".equals(name)) {
-                    return Mono.just(new ViewerContext(false, false, null));
+                    return Mono.just(new ViewerContext(false, false, null, null));
                 }
                 String ownIdentity = Comment.CommentOwner.ownerIdentity(User.KIND, name);
                 return userService.hasSufficientRoles(Set.of("role-template-view-comments"))
                     .defaultIfEmpty(false)
-                    .map(privileged -> new ViewerContext(true, privileged, ownIdentity));
-            });
+                    .map(privileged -> new ViewerContext(true, privileged, ownIdentity,
+                        authHeader == null || authHeader.isBlank() ? null : authHeader));
+            }));
     }
 
     /** 结果：一条评论 + 其所属文章信息。 */
@@ -323,7 +331,7 @@ public class ThemeDataService {
                 .sorted(commentTimeDesc())
                 .limit(size)
                 .toList())
-            .flatMap(this::fillAvatarsFromNextPlugin);
+            .flatMap(items -> fillAvatarsFromNextPlugin(items, viewer));
     }
 
     /**
@@ -331,14 +339,14 @@ public class ThemeDataService {
      * 取它按当前配置（service/audience/urlTemplate）算好的 owner.avatar。
      * 主题侧不解析邮箱哈希、不拼第三方头像地址。
      */
-    private Mono<List<CommentItem>> fillAvatarsFromNextPlugin(List<CommentItem> items) {
+    private Mono<List<CommentItem>> fillAvatarsFromNextPlugin(List<CommentItem> items, ViewerContext viewer) {
         if (items.isEmpty()) return Mono.just(items);
         var byPost = new java.util.LinkedHashMap<String, java.util.List<CommentItem>>();
         for (CommentItem item : items) {
             byPost.computeIfAbsent(item.postName(), k -> new java.util.ArrayList<>()).add(item);
         }
         return reactor.core.publisher.Flux.fromIterable(byPost.keySet())
-            .flatMap(postName -> nextAvatars(postName)
+            .flatMap(postName -> nextAvatars(postName, viewer)
                 .map(avatars -> java.util.Map.entry(postName, avatars)))
             .collectMap(java.util.Map.Entry::getKey, java.util.Map.Entry::getValue)
             .map(all -> {
@@ -360,12 +368,17 @@ public class ThemeDataService {
     }
 
     /** 调 next 插件公开评论接口，返回 commentName -> owner.avatar。 */
-    private Mono<java.util.Map<String, String>> nextAvatars(String postName) {
+    private Mono<java.util.Map<String, String>> nextAvatars(String postName, ViewerContext viewer) {
+        boolean loggedIn = viewer != null && viewer.loggedIn();
         String url = "http://127.0.0.1:" + serverPort
             + "/apis/api.commentnext.xhhao.com/v1alpha1/comments"
             + "?group=content.halo.run&kind=Post&version=v1alpha1"
-            + "&name=" + postName + "&size=1000&publicOnly=true";
-        return WebClient.create().get().uri(url).retrieve().bodyToMono(String.class)
+            + "&name=" + postName + "&size=1000&publicOnly=" + (loggedIn ? "false" : "true");
+        var request = WebClient.create().get().uri(url);
+        if (loggedIn && viewer.authHeader() != null && !viewer.authHeader().isBlank()) {
+            request = request.header(HttpHeaders.AUTHORIZATION, viewer.authHeader());
+        }
+        return request.retrieve().bodyToMono(String.class)
             .map(body -> {
                 java.util.Map<String, String> result = new java.util.HashMap<>();
                 try {
