@@ -52,7 +52,7 @@ Halo 主题模板自带的 finder（`categoryFinder`、`postFinder`、`commentFi
 即「文章是否私有」和「评论是否被隐藏/待审」两个维度都按权限判断。
 
 
-头像补全同样按登录态：匿名沿用 next 插件的 `publicOnly=true` 公开列表；登录请求改用 `publicOnly=false` 并透传当前请求的 `Authorization` 头给 next 插件，因此管理员可见的隐藏评论也能取到 next 按配置算好的 `owner.avatar`（否则隐藏评论不在公开列表里，会退回昵称首字）。
+头像补全同样按登录态：匿名沿用 next 插件的 `publicOnly=true` 公开列表；登录请求改用 `publicOnly=false` 并透传当前请求的 `Authorization` 或 `Cookie` 头（覆盖 PAT 与浏览器 session 两种登录态）给 next 插件，因此管理员可见的隐藏评论也能取到 next 按配置算好的 `owner.avatar`（否则隐藏评论不在公开列表里，会退回昵称首字）。
 
 ## 兼容性
 

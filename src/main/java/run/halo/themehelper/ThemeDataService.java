@@ -66,32 +66,40 @@ public class ThemeDataService {
     }
 
     /** 请求者可见性上下文：匿名 / 普通登录 / 有查看评论权限的管理员。 */
-    public record ViewerContext(boolean loggedIn, boolean privileged, String ownIdentity, String authHeader) {}
+    public record ViewerContext(boolean loggedIn, boolean privileged, String ownIdentity, String authHeader, String cookieHeader) {}
 
     /**
      * 解析请求者上下文，评论可见性规则与 Halo 原生 CommentPublicQueryServiceImpl 对齐：
      * 匿名仅公开、普通登录额外可见自己的评论、有 role-template-view-comments 权限者可见全部。
      */
     public Mono<ViewerContext> viewerContext() {
-        Mono<String> authMono = Mono.deferContextual(ctx -> {
+        Mono<String[]> authMono = Mono.deferContextual(ctx -> {
             var exchange = ServerWebExchangeContextFilter.getExchange(ctx).orElse(null);
-            String header = exchange == null ? null : exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
-            return Mono.justOrEmpty(header);
-        }).defaultIfEmpty("");
-        return authMono.flatMap(authHeader -> ReactiveSecurityContextHolder.getContext()
-            .map(ctx -> ctx.getAuthentication() == null ? "" : ctx.getAuthentication().getName())
-            .defaultIfEmpty("")
-            .map(name -> name == null ? "" : name)
-            .flatMap(name -> {
-                if (name.isBlank() || "anonymousUser".equals(name)) {
-                    return Mono.just(new ViewerContext(false, false, null, null));
-                }
-                String ownIdentity = Comment.CommentOwner.ownerIdentity(User.KIND, name);
-                return userService.hasSufficientRoles(Set.of("role-template-view-comments"))
-                    .defaultIfEmpty(false)
-                    .map(privileged -> new ViewerContext(true, privileged, ownIdentity,
-                        authHeader == null || authHeader.isBlank() ? null : authHeader));
-            }));
+            if (exchange == null) return Mono.just(new String[]{null, null});
+            var headers = exchange.getRequest().getHeaders();
+            return Mono.just(new String[]{
+                headers.getFirst(HttpHeaders.AUTHORIZATION),
+                headers.getFirst(HttpHeaders.COOKIE)
+            });
+        });
+        return authMono.flatMap(auth -> {
+            String authHeader = auth[0], cookieHeader = auth[1];
+            return ReactiveSecurityContextHolder.getContext()
+                .map(ctx -> ctx.getAuthentication() == null ? "" : ctx.getAuthentication().getName())
+                .defaultIfEmpty("")
+                .map(name -> name == null ? "" : name)
+                .flatMap(name -> {
+                    if (name.isBlank() || "anonymousUser".equals(name)) {
+                        return Mono.just(new ViewerContext(false, false, null, null, null));
+                    }
+                    String ownIdentity = Comment.CommentOwner.ownerIdentity(User.KIND, name);
+                    return userService.hasSufficientRoles(Set.of("role-template-view-comments"))
+                        .defaultIfEmpty(false)
+                        .map(privileged -> new ViewerContext(true, privileged, ownIdentity,
+                            authHeader == null || authHeader.isBlank() ? null : authHeader,
+                            cookieHeader == null || cookieHeader.isBlank() ? null : cookieHeader));
+                });
+        });
     }
 
     /** 结果：一条评论 + 其所属文章信息。 */
@@ -377,6 +385,9 @@ public class ThemeDataService {
         var request = WebClient.create().get().uri(url);
         if (loggedIn && viewer.authHeader() != null && !viewer.authHeader().isBlank()) {
             request = request.header(HttpHeaders.AUTHORIZATION, viewer.authHeader());
+        }
+        if (loggedIn && viewer.cookieHeader() != null && !viewer.cookieHeader().isBlank()) {
+            request = request.header(HttpHeaders.COOKIE, viewer.cookieHeader());
         }
         return request.retrieve().bodyToMono(String.class)
             .map(body -> {
