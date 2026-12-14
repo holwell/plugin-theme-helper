@@ -4,7 +4,6 @@ import static run.halo.app.extension.index.query.Queries.and;
 import static run.halo.app.extension.index.query.Queries.equal;
 import static run.halo.app.extension.index.query.Queries.in;
 import static run.halo.app.extension.index.query.Queries.isNull;
-import static run.halo.app.extension.index.query.Queries.or;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -195,7 +194,8 @@ public class ThemeDataService {
         options.setFieldSelector(FieldSelector.of(and(
             isNull("metadata.deletionTimestamp"),
             equal("spec.approved", true),
-            or(equal("spec.hidden", false), isNull("spec.hidden")),
+            // Halo 的评论索引里 spec.hidden 非空，不能用 isNull 兜底
+            equal("spec.hidden", false),
             in("spec.subjectRef", asObjects(subjectKeys))
         )));
 

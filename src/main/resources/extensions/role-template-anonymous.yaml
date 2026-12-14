@@ -1,0 +1,14 @@
+apiVersion: v1alpha1
+kind: Role
+metadata:
+  name: template-theme-helper-anonymous
+  labels:
+    halo.run/role-template: "true"
+    halo.run/hidden: "true"
+    rbac.authorization.halo.run/aggregate-to-anonymous: "true"
+  annotations:
+    rbac.authorization.halo.run/display-name: "主题辅助 API - 匿名只读"
+rules:
+  - apiGroups: ["api.theme-helper.halo.run"]
+    resources: ["comments", "tags"]
+    verbs: ["get", "list"]
