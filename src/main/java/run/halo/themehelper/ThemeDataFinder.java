@@ -1,0 +1,24 @@
+package run.halo.themehelper;
+
+import lombok.RequiredArgsConstructor;
+import reactor.core.publisher.Mono;
+import run.halo.app.theme.finders.Finder;
+
+/**
+ * 暴露给 handsome 主题模板使用的分类定位 finder。
+ *
+ * <p>主题自带的 categoryFinder.listAll() 会跳过 hideFromList=true 的分类，
+ * 而瞬间分类正是隐藏分类；这里提供按 displayName 查询（含隐藏分类）的能力，
+ * 让模板可以拿到真实的 metadata.name 与 permalink，无需额外配置 metadata.name。
+ */
+@Finder("themeDataFinder")
+@RequiredArgsConstructor
+public class ThemeDataFinder {
+
+    private final ThemeDataService themeDataService;
+
+    /** 按后台分类名称（displayName）定位分类。 */
+    public Mono<ThemeDataService.CategoryInfo> getCategory(String displayName) {
+        return themeDataService.findCategoryByDisplayName(displayName);
+    }
+}

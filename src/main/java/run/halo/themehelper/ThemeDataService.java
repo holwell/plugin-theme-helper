@@ -55,6 +55,41 @@ public class ThemeDataService {
     /** 结果：一个标签在该分类下的引用次数。 */
     public record TagItem(String name, String displayName, String slug, int count) {}
 
+    /** 分类定位结果，供主题模板解析隐藏分类（如瞬间分类）。 */
+    public record CategoryInfo(String name, String displayName, String slug, String permalink) {}
+
+    /**
+     * 按 displayName 精确查找分类。
+     * categoryFinder.listAll() 会过滤 hideFromList=true 的分类，瞬间分类正属于此类，
+     * 因此这里直接读扩展仓库，主题模板可借此拿到 metadata.name 与 permalink。
+     */
+    public Mono<CategoryInfo> findCategoryByDisplayName(String displayName) {
+        if (displayName == null || displayName.isBlank()) {
+            return Mono.empty();
+        }
+        return loadCategories().flatMap(all -> {
+            Category found = null;
+            for (Category c : all) {
+                if (c.getSpec() != null && displayName.equals(c.getSpec().getDisplayName())) {
+                    found = c;
+                    break;
+                }
+            }
+            if (found == null) {
+                return Mono.empty();
+            }
+            var status = found.getStatus();
+            String permalink = status != null && status.getPermalink() != null
+                ? status.getPermalink()
+                : "/categories/" + found.getSpec().getSlug();
+            return Mono.just(new CategoryInfo(
+                found.getMetadata().getName(),
+                found.getSpec().getDisplayName(),
+                found.getSpec().getSlug(),
+                permalink));
+        });
+    }
+
     /**
      * 取某分类（含其所有子分类）下的公开文章 metadata.name。
      * category 参数允许传 metadata.name、slug 或 displayName。
