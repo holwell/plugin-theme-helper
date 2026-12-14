@@ -66,18 +66,27 @@ public class ThemeDataService {
     public record CategoryInfo(String name, String displayName, String slug, String permalink) {}
 
     /**
-     * 按 displayName 精确查找分类。
-     * categoryFinder.listAll() 会过滤 hideFromList=true 的分类，瞬间分类正属于此类，
-     * 因此这里直接读扩展仓库，主题模板可借此拿到 metadata.name 与 permalink。
+     * 按分类标识定位分类（含 hideFromList=true 的隐藏分类，如瞬间分类）。
+     * categoryFinder.listAll() 会过滤隐藏分类，因此这里直接读扩展仓库，
+     * 主题模板可借此拿到 metadata.name 与 permalink。
+     *
+     * <p>标识兼容 metadata.name / slug / displayName 三种写法：主题配置项默认填的
+     * "moments" 是瞬间分类的 slug，而过去这里只按 displayName 精确匹配，导致
+     * finder 定位失败、瞬间分类页退回普通分类样式。现统一走 resolveCategoryName。
      */
-    public Mono<CategoryInfo> findCategoryByDisplayName(String displayName) {
-        if (displayName == null || displayName.isBlank()) {
+    public Mono<CategoryInfo> findCategoryByDisplayName(String categoryRef) {
+        if (categoryRef == null || categoryRef.isBlank()) {
             return Mono.empty();
         }
         return loadCategories().flatMap(all -> {
+            String resolved = resolveCategoryName(categoryRef, all);
+            if (resolved == null || resolved.isBlank()) {
+                return Mono.empty();
+            }
             Category found = null;
             for (Category c : all) {
-                if (c.getSpec() != null && displayName.equals(c.getSpec().getDisplayName())) {
+                var meta = c.getMetadata();
+                if (meta != null && resolved.equals(meta.getName())) {
                     found = c;
                     break;
                 }
