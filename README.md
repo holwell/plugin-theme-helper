@@ -37,6 +37,12 @@ Halo 主题模板自带的 finder（`categoryFinder`、`postFinder`、`commentFi
 <th:block th:with="momCatInfo=${themeDataFinder.getCategory('moments')}, momCat=${momCatInfo.name}">
 ```
 
+### 3. 全站最新评论 finder（首页右栏）
+
+`themeDataFinder.latestComments(size)` 返回全站最新评论（不限分类），沿用与 `/comments` API 完全相同的可见性规则：登录态可见权限内全部文章（含 `PRIVATE`）下的评论，匿名态只看公开文章下的评论。同时按评论自身的 `approved` / `hidden` / 未删除过滤，并复用 next 评论插件算好的头像。
+
+它用于替代 Halo 原生 `commentFinder.list(null, 1, n)`：原生 finder 只检查评论自身的 approved/hidden，**不检查评论所属文章是否私有**，会把私有文章下已通过的评论泄露给匿名访客。handsome 主题首页右栏已切换到该 finder。
+
 ## 兼容性
 
 - Halo `>= 2.23.0`

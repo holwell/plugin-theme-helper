@@ -20,6 +20,7 @@ import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
+import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Mono;
@@ -44,6 +45,19 @@ public class ThemeDataService {
 
     @Value("${server.port:8090}")
     private int serverPort;
+
+    /**
+     * 当前请求是否登录；匿名返回 false。与评论插件默认行为一致：登录可见私有，匿名仅公开。
+     * Controller 与 Finder 共用，避免两处判断漂移。
+     */
+    public static Mono<Boolean> isLoggedIn() {
+        return ReactiveSecurityContextHolder.getContext()
+            .map(ctx -> ctx.getAuthentication() != null
+                && ctx.getAuthentication().getName() != null
+                && !ctx.getAuthentication().getName().isBlank()
+                && !"anonymousUser".equals(ctx.getAuthentication().getName()))
+            .defaultIfEmpty(false);
+    }
 
     /** 结果：一条评论 + 其所属文章信息。 */
     public record CommentItem(
@@ -212,6 +226,21 @@ public class ThemeDataService {
                         return queryComments(effective, postMap, size);
                     });
                 }));
+    }
+
+    /**
+     * 全站最新评论（首页右栏）：不限制分类，按登录态决定可见文章范围。
+     * 复用 queryComments 的 approved/hidden/未删除过滤、按时间倒序与头像补全。
+     */
+    public Mono<List<CommentItem>> listGlobalComments(int size, boolean includePrivate) {
+        var options = new ListOptions();
+        return client.listAll(Post.class, options, Sort.unsorted())
+            .filter(post -> isVisiblePost(post, includePrivate))
+            .map(post -> post.getMetadata().getName())
+            .distinct()
+            .collectList()
+            .flatMap(postNames -> postsByNames(postNames)
+                .flatMap(postMap -> queryComments(postNames, postMap, size)));
     }
 
     private Mono<String> resolveTagName(String tagRef) {

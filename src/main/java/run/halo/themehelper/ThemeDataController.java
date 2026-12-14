@@ -2,7 +2,6 @@ package run.halo.themehelper;
 
 import java.util.List;
 import lombok.RequiredArgsConstructor;
-import org.springframework.security.core.context.ReactiveSecurityContextHolder;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -49,15 +48,7 @@ public class ThemeDataController {
                 .map(ResponseEntity::ok));
     }
 
-    /**
-     * 当前请求是否登录；匿名返回 false。与评论插件行为一致：登录可见私有，匿名仅公开。
-     */
     private Mono<Boolean> isLoggedIn() {
-        return ReactiveSecurityContextHolder.getContext()
-            .map(ctx -> ctx.getAuthentication() != null
-                && ctx.getAuthentication().getName() != null
-                && !ctx.getAuthentication().getName().isBlank()
-                && !"anonymousUser".equals(ctx.getAuthentication().getName()))
-            .defaultIfEmpty(false);
+        return ThemeDataService.isLoggedIn();
     }
 }
