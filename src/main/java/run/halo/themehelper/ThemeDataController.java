@@ -1,0 +1,48 @@
+package run.halo.themehelper;
+
+import java.util.List;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import reactor.core.publisher.Mono;
+
+/** 供 handsome 主题右栏调用的分类聚合数据 API（公开只读）。 */
+@RestController
+@RequestMapping("/apis/api.theme-helper.halo.run/v1alpha1")
+@RequiredArgsConstructor
+public class ThemeDataController {
+
+    private final ThemeDataService dataService;
+
+    /**
+     * 某分类的最新评论。category 传分类的 metadata.name；tag 可选，传标签的 metadata.name
+     * 表示只要"该分类下带此标签的文章"的评论（分类×标签交叉）。
+     */
+    @GetMapping("/comments")
+    public Mono<ResponseEntity<List<ThemeDataService.CommentItem>>> comments(
+        @RequestParam("category") String category,
+        @RequestParam(value = "tag", required = false) String tag,
+        @RequestParam(value = "size", required = false, defaultValue = "5") int size
+    ) {
+        int safeSize = Math.max(1, Math.min(size, 50));
+        return dataService.listComments(category, tag, safeSize)
+            .map(ResponseEntity::ok);
+    }
+
+    /** 某分类下文章的标签聚合（去重 + 引用计数，按次数降序）。 */
+    @GetMapping("/tags")
+    public Mono<ResponseEntity<List<ThemeDataService.TagItem>>> tags(
+        @RequestParam("category") String category,
+        @RequestParam(value = "size", required = false, defaultValue = "0") int size
+    ) {
+        return dataService.listTags(category)
+            .map(items -> {
+                if (size > 0 && items.size() > size) return items.subList(0, size);
+                return items;
+            })
+            .map(ResponseEntity::ok);
+    }
+}

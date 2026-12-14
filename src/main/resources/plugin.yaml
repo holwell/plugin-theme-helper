@@ -1,0 +1,15 @@
+apiVersion: plugin.halo.run/v1alpha1
+kind: Plugin
+metadata:
+  name: theme-helper
+spec:
+  enabled: true
+  requires: ">=2.23.0"
+  author:
+    name: holwell
+    website: https://github.com/holwell
+  displayName: "主题辅助 API"
+  description: "为 handsome 主题提供按分类/标签聚合的评论与标签公开 API。"
+  license:
+    - name: "MIT"
+      url: "https://opensource.org/licenses/MIT"

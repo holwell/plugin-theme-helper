@@ -1,0 +1,6 @@
+.gradle/
+build/
+workplace/
+*.iml
+.idea/
+.DS_Store

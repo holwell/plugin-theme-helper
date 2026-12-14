@@ -1,0 +1,303 @@
+package run.halo.themehelper;
+
+import static run.halo.app.extension.index.query.Queries.and;
+import static run.halo.app.extension.index.query.Queries.equal;
+import static run.halo.app.extension.index.query.Queries.in;
+import static run.halo.app.extension.index.query.Queries.isNull;
+import static run.halo.app.extension.index.query.Queries.or;
+
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Sort;
+import org.springframework.stereotype.Service;
+import reactor.core.publisher.Mono;
+import run.halo.app.core.extension.content.Category;
+import run.halo.app.core.extension.content.Comment;
+import run.halo.app.core.extension.content.Post;
+import run.halo.app.core.extension.content.Tag;
+import run.halo.app.extension.ListOptions;
+import run.halo.app.extension.ReactiveExtensionClient;
+import run.halo.app.extension.Ref;
+import run.halo.app.extension.router.selector.FieldSelector;
+
+/**
+ * 主题辅助数据聚合：按分类取文章，再聚合评论与标签。
+ * 只返回公开、已审核、未删除的数据，供前台匿名访问。
+ */
+@Service
+@RequiredArgsConstructor
+public class ThemeDataService {
+
+    private final ReactiveExtensionClient client;
+
+    /** 结果：一条评论 + 其所属文章信息。 */
+    public record CommentItem(
+        String name,
+        String author,
+        String authorKind,
+        String avatar,
+        String emailHash,
+        String content,
+        Instant time,
+        String postName,
+        String postTitle,
+        String postPermalink
+    ) {}
+
+    /** 结果：一个标签在该分类下的引用次数。 */
+    public record TagItem(String name, String displayName, String slug, int count) {}
+
+    /**
+     * 取某分类（含其所有子分类）下的公开文章 metadata.name。
+     * category 参数允许传 metadata.name、slug 或 displayName。
+     */
+    private Mono<List<String>> postNamesOfCategory(String categoryRef) {
+        return loadCategories().flatMap(all -> {
+            String resolved = resolveCategoryName(categoryRef, all);
+            if (resolved == null || resolved.isBlank()) return Mono.just(List.of());
+
+            List<String> categoryNames = collectCategoryNames(resolved, all);
+            if (categoryNames.isEmpty()) return Mono.just(List.of());
+
+            var options = new ListOptions();
+            options.setFieldSelector(FieldSelector.of(in("spec.categories", asObjects(categoryNames))));
+            return client.listAll(Post.class, options, Sort.unsorted())
+                .filter(this::isPublicPost)
+                .map(post -> post.getMetadata().getName())
+                .distinct()
+                .collectList();
+        });
+    }
+
+    /** 一次性加载所有分类，避免重复查询。 */
+    private Mono<List<Category>> loadCategories() {
+        return client.listAll(Category.class, new ListOptions(), Sort.unsorted()).collectList();
+    }
+
+    /** 兼容 metadata.name / slug / displayName 三种写法。 */
+    private String resolveCategoryName(String categoryRef, List<Category> all) {
+        if (categoryRef == null || categoryRef.isBlank()) return categoryRef;
+        for (Category c : all) {
+            var meta = c.getMetadata();
+            var spec = c.getSpec();
+            if (meta != null && categoryRef.equals(meta.getName())) return meta.getName();
+            if (spec != null) {
+                if (categoryRef.equals(spec.getSlug())) return meta == null ? categoryRef : meta.getName();
+                if (categoryRef.equals(spec.getDisplayName())) return meta == null ? categoryRef : meta.getName();
+            }
+        }
+        return categoryRef;
+    }
+
+    /** 分类本身 + 所有可级联的后代分类的 metadata.name。 */
+    private List<String> collectCategoryNames(String categoryName, List<Category> all) {
+        Map<String, Category> byName = new HashMap<>();
+        for (Category c : all) {
+            var meta = c.getMetadata();
+            if (meta != null && meta.getName() != null) byName.put(meta.getName(), c);
+        }
+        Set<String> result = new HashSet<>();
+        result.add(categoryName);
+        boolean changed;
+        do {
+            changed = false;
+            for (String name : new ArrayList<>(result)) {
+                Category c = byName.get(name);
+                if (c == null || c.getSpec() == null || c.getSpec().isPreventParentPostCascadeQuery()) continue;
+                List<String> children = c.getSpec().getChildren();
+                if (children == null) continue;
+                for (String child : children) {
+                    if (child != null && result.add(child)) changed = true;
+                }
+            }
+        } while (changed);
+        return new ArrayList<>(result);
+    }
+
+    private boolean isPublicPost(Post post) {
+        if (post.getMetadata() != null && post.getMetadata().getDeletionTimestamp() != null) return false;
+        var spec = post.getSpec();
+        if (spec == null || Boolean.TRUE.equals(spec.getDeleted())) return false;
+        if (Boolean.FALSE.equals(spec.getPublish())) return false;
+        return spec.getVisible() == null || spec.getVisible() == Post.VisibleEnum.PUBLIC;
+    }
+
+    /** 文章名 -> Post 映射（用于取标题/链接/标签）。 */
+    private Mono<Map<String, Post>> postsByNames(List<String> names) {
+        if (names.isEmpty()) return Mono.just(Map.of());
+        var options = new ListOptions();
+        options.setFieldSelector(FieldSelector.of(in("metadata.name", asObjects(names))));
+        return client.listAll(Post.class, options, Sort.unsorted())
+            .collectMap(post -> post.getMetadata().getName());
+    }
+
+    /**
+     * 按分类查最新评论，可选叠加标签交叉筛选（文章需含该标签）。
+     */
+    public Mono<List<CommentItem>> listComments(String categoryName, String tagName, int size) {
+        return postNamesOfCategory(categoryName)
+            .flatMap(postNames -> postsByNames(postNames)
+                .flatMap(postMap -> {
+                    Mono<List<String>> effectiveMono = Mono.just(new ArrayList<>(postNames));
+                    if (tagName != null && !tagName.isBlank()) {
+                        effectiveMono = resolveTagName(tagName).map(resolvedTag -> {
+                            List<String> effective = new ArrayList<>(postNames);
+                            effective.removeIf(name -> !postHasTag(postMap.get(name), resolvedTag));
+                            return effective;
+                        });
+                    }
+                    return effectiveMono.flatMap(effective -> {
+                        if (effective.isEmpty()) return Mono.just(List.<CommentItem>of());
+                        return queryComments(effective, postMap, size);
+                    });
+                }));
+    }
+
+    private Mono<String> resolveTagName(String tagRef) {
+        return client.listAll(Tag.class, new ListOptions(), Sort.unsorted())
+            .filter(tag -> {
+                var meta = tag.getMetadata();
+                var spec = tag.getSpec();
+                return (meta != null && tagRef.equals(meta.getName()))
+                    || (spec != null && (tagRef.equals(spec.getSlug()) || tagRef.equals(spec.getDisplayName())));
+            })
+            .next()
+            .map(tag -> tag.getMetadata().getName())
+            .defaultIfEmpty(tagRef);
+    }
+
+    private boolean postHasTag(Post post, String tagName) {
+        if (post == null || post.getSpec() == null || post.getSpec().getTags() == null) return false;
+        return post.getSpec().getTags().contains(tagName);
+    }
+
+    private Mono<List<CommentItem>> queryComments(List<String> postNames, Map<String, Post> postMap, int size) {
+        var subjectKeys = new ArrayList<String>();
+        for (String name : postNames) {
+            Ref ref = new Ref();
+            ref.setGroup("content.halo.run");
+            ref.setVersion("v1alpha1");
+            ref.setKind("Post");
+            ref.setName(name);
+            subjectKeys.add(Comment.toSubjectRefKey(ref));
+        }
+
+        var options = new ListOptions();
+        options.setFieldSelector(FieldSelector.of(and(
+            isNull("metadata.deletionTimestamp"),
+            equal("spec.approved", true),
+            or(equal("spec.hidden", false), isNull("spec.hidden")),
+            in("spec.subjectRef", asObjects(subjectKeys))
+        )));
+
+        return client.listAll(Comment.class, options, Sort.unsorted())
+            .map(comment -> toCommentItem(comment, postMap))
+            .filter(Objects::nonNull)
+            .collectList()
+            .map(items -> items.stream()
+                .sorted(commentTimeDesc())
+                .limit(size)
+                .toList());
+    }
+
+    private Comparator<CommentItem> commentTimeDesc() {
+        return (a, b) -> {
+            Instant ta = a.time();
+            Instant tb = b.time();
+            if (ta == null && tb == null) return 0;
+            if (ta == null) return 1;
+            if (tb == null) return -1;
+            return tb.compareTo(ta);
+        };
+    }
+
+    private CommentItem toCommentItem(Comment comment, Map<String, Post> postMap) {
+        var spec = comment.getSpec();
+        if (spec == null || spec.getSubjectRef() == null) return null;
+        String postName = spec.getSubjectRef().getName();
+        Post post = postMap.get(postName);
+        String postTitle = "";
+        String postPermalink = "/archives/" + postName;
+        if (post != null) {
+            if (post.getSpec() != null && post.getSpec().getTitle() != null) postTitle = post.getSpec().getTitle();
+            if (post.getStatus() != null && post.getStatus().getPermalink() != null) {
+                postPermalink = post.getStatus().getPermalink();
+            }
+        }
+        var owner = spec.getOwner();
+        String author = owner == null ? "匿名" : (owner.getDisplayName() == null ? "匿名" : owner.getDisplayName());
+        String kind = owner == null ? "" : (owner.getKind() == null ? "" : owner.getKind());
+        String avatar = owner == null ? "" : owner.getAnnotation(Comment.CommentOwner.AVATAR_ANNO);
+        if (avatar == null) avatar = "";
+        String emailHash = owner == null ? null : owner.getAnnotation(Comment.CommentOwner.EMAIL_HASH_ANNO);
+        String content = stripHtml(spec.getContent() == null ? "" : spec.getContent());
+        Instant time = spec.getCreationTime() != null
+            ? spec.getCreationTime()
+            : (comment.getMetadata() == null ? null : comment.getMetadata().getCreationTimestamp());
+        return new CommentItem(
+            comment.getMetadata().getName(), author, kind, avatar, emailHash, content, time,
+            postName, postTitle, postPermalink
+        );
+    }
+
+    private String stripHtml(String s) {
+        return s.replaceAll("<[^>]*>", "")
+            .replace("&nbsp;", " ")
+            .replace("`", "")
+            .trim();
+    }
+
+    /** 按分类聚合标签：统计该分类公开文章上每个标签的引用次数。 */
+    public Mono<List<TagItem>> listTags(String categoryName) {
+        return postNamesOfCategory(categoryName)
+            .flatMap(postNames -> {
+                if (postNames.isEmpty()) return Mono.just(List.<TagItem>of());
+                var options = new ListOptions();
+                options.setFieldSelector(FieldSelector.of(in("metadata.name", asObjects(postNames))));
+                return client.listAll(Post.class, options, Sort.unsorted())
+                    .filter(this::isPublicPost)
+                    .flatMapIterable(post -> post.getSpec() == null || post.getSpec().getTags() == null
+                        ? List.<String>of() : post.getSpec().getTags())
+                    .collect(HashMap<String, Integer>::new, (m, t) -> m.merge(t, 1, Integer::sum))
+                    .flatMap(counts -> {
+                        if (counts.isEmpty()) return Mono.just(List.<TagItem>of());
+                        return loadTagNames().map(tagNames -> {
+                            List<TagItem> items = new ArrayList<>();
+                            counts.forEach((name, count) -> {
+                                String[] meta = tagNames.getOrDefault(name, new String[]{name, name, name});
+                                items.add(new TagItem(name, meta[0], meta[1], count));
+                            });
+                            items.sort(Comparator.comparingInt(TagItem::count).reversed()
+                                .thenComparing(TagItem::displayName));
+                            return items;
+                        });
+                    });
+            });
+    }
+
+    private Mono<Map<String, String[]>> loadTagNames() {
+        return client.listAll(Tag.class, new ListOptions(), Sort.unsorted())
+            .collectMap(tag -> tag.getMetadata().getName(), tag -> {
+                var spec = tag.getSpec();
+                String display = spec != null && spec.getDisplayName() != null
+                    ? spec.getDisplayName() : tag.getMetadata().getName();
+                String slug = spec != null && spec.getSlug() != null
+                    ? spec.getSlug() : tag.getMetadata().getName();
+                return new String[]{display, slug, ""};
+            });
+    }
+
+    /** in() 的重载要求 Collection<Object>，这里统一转换一次。 */
+    private static List<Object> asObjects(Collection<String> values) {
+        return new ArrayList<>(values);
+    }
+}
